@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SIC Task Board</title>
+  <style>
+    :root { --bg:#f6f8fb; --card:#fff; --ink:#17212b; --muted:#5c6b7a; --line:#d9e2ec; --open:#0a7a3d; --open-bg:#e8f7ee; --done:#5b6470; --done-bg:#f0f2f5; --warn:#a33b00; --warn-bg:#fff4ee; --accent:#1f5fbf; }
+    *{box-sizing:border-box} body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+    .wrap{max-width:1200px;margin:0 auto;padding:24px 16px 40px}
+    h1{margin:0 0 4px;font-size:28px} .sub{color:var(--muted);margin:0 0 18px}
+    .meta{display:flex;flex-wrap:wrap;gap:10px 18px;margin:0 0 18px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:10px;font-size:13px}
+    .meta span{color:var(--muted)} .meta a{color:var(--accent);word-break:break-all}
+    .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:0 0 14px}
+    label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+    select,input,button{font:inherit;color:inherit;border:1px solid #b9c7d8;border-radius:8px;padding:8px 10px;background:#fff}
+    input{min-width:320px} button{cursor:pointer;background:#1f5fbf;color:#fff;border-color:#1f5fbf;font-weight:600}
+    button:disabled{opacity:.6;cursor:wait}
+    .status{min-height:22px;margin:0 0 12px;font-size:13px;color:var(--muted)} .status.err{color:var(--warn)}
+    .table-wrap{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+    table{width:100%;border-collapse:collapse;min-width:980px}
+    th,td{padding:10px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);font-size:13px}
+    th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;background:#fbfcfe;position:sticky;top:0}
+    tr:last-child td{border-bottom:none}
+    .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+    .s-open{color:var(--open);background:var(--open-bg)} .s-done{color:var(--done);background:var(--done-bg)}
+    .s-warn{color:var(--warn);background:var(--warn-bg)}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}
+    .muted{color:var(--muted)} a{color:var(--accent)}
+    .foot{margin-top:14px;font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>SIC Task Board</h1>
+    <p class="sub">Read-only view of SICEscrow tasks on Base mainnet. No wallet, no keys, no backend.</p>
+    <div class="meta">
+      <div><span>Contract</span> <a id="contractLink" href="#" target="_blank" rel="noopener"></a></div>
+      <div><span>Version</span> <strong id="version">…</strong></div>
+      <div><span>Chain</span> <strong>Base mainnet (8453)</strong></div>
+      <div><span>Tasks</span> <strong id="taskCount">…</strong></div>
+      <div><span>Loaded at block</span> <strong id="blockNum">…</strong></div>
+    </div>
+    <div class="bar">
+      <label>Status
+        <select id="statusFilter">
+          <option value="all">All statuses</option>
+          <option value="open">Open</option>
+          <option value="active">Active (Assigned/Submitted/Disputed)</option>
+          <option value="done">Completed (Accepted/Refunded/Resolved/Cancelled)</option>
+          <option value="1">Open</option>
+          <option value="2">Assigned</option>
+          <option value="3">Submitted</option>
+          <option value="4">Disputed</option>
+          <option value="5">Accepted</option>
+          <option value="6">Refunded</option>
+          <option value="7">Resolved</option>
+          <option value="8">Cancelled</option>
+        </select>
+      </label>
+      <label>RPC URL (configurable)
+        <input id="rpcInput" type="text" spellcheck="false">
+      </label>
+      <button id="reloadBtn" type="button">Reload</button>
+    </div>
+    <div id="statusMsg" class="status">Loading…</div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Status</th>
+            <th>Posted (USDC)</th>
+            <th>In escrow (USDC)</th>
+            <th>Deadline (UTC)</th>
+            <th>Relative</th>
+            <th>Poster</th>
+            <th>Worker</th>
+            <th>specHash</th>
+          </tr>
+        </thead>
+        <tbody id="tbody">
+          <tr><td colspan="9" class="muted">Loading tasks…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="foot">Amounts are read from the contract (6-decimal USDC). "Posted" is recovered from the TaskPosted event; "In escrow" is the contract's current task amount (0 after settlement/refund). Data is read via JSON-RPC <code>eth_call</code>/<code>eth_getLogs</code> at a pinned block. No tracking, no third-party scripts.</p>
+  </div>
+<script>
+(() => {
+  'use strict';
+  const DEFAULT_ESCROW = '0x6a156bb17046cb941b79ac7691b242163f98a472';
+  const DEFAULT_RPCS = [
+    'https://mainnet.base.org',
+    'https://base-rpc.publicnode.com',
+    'https://1rpc.io/base'
+  ];
+  const BASESCAN_ADDR = 'https://basescan.org/address/';
+  const BASESCAN_TX = 'https://basescan.org/tx/';
+  const DEPLOY_BLOCK_HEX = '0x3fb6a00'; // ~66,800,000, before SIC v0.3 deployment on Base
+  const STATUSES = ['None','Open','Assigned','Submitted','Disputed','Accepted','Refunded','Resolved','Cancelled'];
+  const SEL = {
+    nextTaskId: '0xfdc3d8d7',
+    version:    '0xffa1ad74',
+    getTask:    '0x1d65e77e', // getTask(uint256)
+  };
+  const TASK_POSTED_TOPIC = '0x07de8ee6900cae3cc430b65d983b76e725019e9352ace666ad09cfbafe5c0c96';
+
+  const $ = (id) => document.getElementById(id);
+  const escrow = (new URLSearchParams(location.search).get('escrow') || DEFAULT_ESCROW).toLowerCase();
+  const rpcParam = new URLSearchParams(location.search).get('rpc');
+  let rpcs = rpcParam ? [rpcParam, ...DEFAULT_RPCS.filter(r => r !== rpcParam)] : DEFAULT_RPCS.slice();
+  let activeRpc = 0;
+  let allTasks = [];
+
+  function setStatus(msg, err) {
+    const el = $('statusMsg');
+    el.textContent = msg;
+    el.className = 'status' + (err ? ' err' : '');
+  }
+
+  function hexToBig(hex) { return BigInt(hex === '0x' ? '0x0' : hex); }
+  function pad32(n) { return BigInt(n).toString(16).padStart(64, '0'); }
+  function addr(word) { return '0x' + word.slice(24).toLowerCase(); }
+  function isZeroAddr(a) { return /^0x0{40}$/i.test(a); }
+  function short(a) { return a.slice(0, 6) + '…' + a.slice(-4); }
+  function fmtUsdc(raw) {
+    const n = BigInt(raw);
+    const sign = n < 0n ? '-' : '';
+    const v = n < 0n ? -n : n;
+    const whole = v / 1000000n;
+    const frac = (v % 1000000n).toString().padStart(6, '0').replace(/0+$/, '');
+    return sign + whole.toString() + (frac ? '.' + frac : '.0');
+  }
+  function fmtUtc(sec) {
+    if (!sec) return '—';
+    const d = new Date(sec * 1000);
+    return d.toISOString().replace('.000Z', 'Z').replace('T', ' ');
+  }
+  function relTime(sec) {
+    if (!sec) return '—';
+    const diff = sec * 1000 - Date.now();
+    const abs = Math.abs(diff);
+    const units = [['d', 86400000], ['h', 3600000], ['m', 60000], ['s', 1000]];
+    for (const [u, ms] of units) {
+      if (abs >= ms || u === 's') {
+        const n = Math.floor(abs / ms);
+        return diff >= 0 ? 'in ' + n + u : n + u + ' ago';
+      }
+    }
+  }
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function linkAddr(a) {
+    if (!a || isZeroAddr(a)) return '<span class="muted">—</span>';
+    return '<a class="mono" href="' + BASESCAN_ADDR + a + '" target="_blank" rel="noopener" title="' + esc(a) + '">' + esc(short(a)) + '</a>';
+  }
+  async function rpcFetch(url, body) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal
+      });
+      if (r.status === 429) throw new Error('rate limited (429)');
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const json = await r.json();
+      return json;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async function rpcBatch(calls, blockTag) {
+    // calls: [{method, params}] ; returns array of results (or throws)
+    const body = calls.map((c, i) => ({ jsonrpc: '2.0', id: i + 1, method: c.method, params: c.params }));
+    let lastErr;
+    const total = rpcs.length;
+    for (let attempt = 0; attempt < total * 2; attempt++) {
+      const url = rpcs[(activeRpc + attempt) % total];
+      try {
+        const json = await rpcFetch(url, body);
+        if (Array.isArray(json)) {
+          const byId = new Map(json.map(x => [x.id, x]));
+          const out = [];
+          for (let i = 0; i < calls.length; i++) {
+            const item = byId.get(i + 1);
+            if (!item) throw new Error('missing response for call ' + i);
+            if (item.error) throw new Error((item.error.message || 'RPC error') + (item.error.code ? ' ('+item.error.code+')' : ''));
+            out.push(item.result);
+          }
+          activeRpc = (activeRpc + attempt) % total;
+          return out;
+        }
+        // single-object error
+        if (json && json.error) throw new Error(json.error.message || 'RPC error');
+        throw new Error('unexpected RPC response');
+      } catch (e) {
+        lastErr = e;
+        // backoff a bit on rate limit
+        if (String(e.message).includes('429') || String(e.message).toLowerCase().includes('rate')) {
+          await new Promise(res => setTimeout(res, 350));
+        }
+      }
+    }
+    throw lastErr || new Error('RPC unavailable');
+  }
+
+  async function rpcOne(method, params) {
+    const [r] = await rpcBatch([{method, params}]);
+    return r;
+  }
+
+  function decodeStringResult(hex) {
+    const h = hex.slice(2);
+    if (h.length < 128) return '';
+    const len = parseInt(h.slice(64, 128), 16);
+    const data = h.slice(128, 128 + len * 2);
+    let out = '';
+    for (let i = 0; i < data.length; i += 2) out += String.fromCharCode(parseInt(data.slice(i, i + 2), 16));
+    return out;
+  }
+
+  function decodeTask(hex, id) {
+    const h = hex.slice(2);
+    if (h.length < 64 * 11) throw new Error('bad getTask result for #' + id);
+    const words = [];
+    for (let i = 0; i < h.length; i += 64) words.push(h.slice(i, i + 64));
+    // getTask returns a static tuple: encoded directly as 11 words (no offset prefix in ethers-style? verify)
+    // We observed 11 words total with no offset. So words[0]=poster, ...
+    const w = (k) => words[k] || '0'.repeat(64);
+    const u = (k) => BigInt('0x' + w(k));
+    const n = (k) => Number(u(k));
+    return {
+      id,
+      poster: addr(w(0)),
+      worker: addr(w(1)),
+      amount: u(2),                 // remaining in escrow (0 after settlement)
+      deadline: n(3),
+      postedAt: n(4),
+      submittedAt: n(5),
+      feeBpsSnapshot: n(6),
+      status: n(7),
+      specHash: '0x' + w(8),
+      resultHash: '0x' + w(9),
+      disputeReasonHash: '0x' + w(10),
+    };
+  }
+
+  function decodeTaskPostedLog(log) {
+    // topics: [sig, taskId, poster]; data: amount, deadline, specHash, feeBpsSnapshot
+    const taskId = Number(BigInt(log.topics[1]));
+    const poster = addr(log.topics[2].slice(2));
+    const d = log.data.slice(2);
+    const words = [];
+    for (let i = 0; i < d.length; i += 64) words.push(d.slice(i, i + 64));
+    const u = (k) => BigInt('0x' + (words[k] || '0'.repeat(64)));
+    return {
+      taskId,
+      poster,
+      amount: u(0),
+      deadline: Number(u(1)),
+      specHash: '0x' + (words[2] || '0'.repeat(64)),
+      feeBpsSnapshot: Number(u(3)),
+      txHash: log.transactionHash,
+      blockNumber: log.blockNumber
+    };
+  }
+  async function getBlockTimestamp(blockNum) {
+    const hex = '0x' + BigInt(blockNum).toString(16);
+    const blk = await rpcOne('eth_getBlockByNumber', [hex, false]);
+    if (!blk || !blk.timestamp) throw new Error('block not found');
+    return Number(BigInt(blk.timestamp));
+  }
+
+  async function findBlockByTimestamp(targetTs, latestNum, latestTs) {
+    // Estimate blocks/sec from recent chain data (Base has varied over time), then probe.
+    // Use a two-point local rate: sample a block 2M blocks back to estimate recent rate.
+    let refNum = Math.max(1, latestNum - 2000000);
+    let refTs;
+    try { refTs = await getBlockTimestamp(refNum); }
+    catch (_) { refTs = latestTs - 400000; /* fallback ~2s/block */ }
+    const blocksPerSec = Math.max(0.1, (latestNum - refNum) / Math.max(1, latestTs - refTs));
+    let est = Math.max(1, Math.min(latestNum, Math.round(latestNum - (latestTs - targetTs) * blocksPerSec)));
+    let ts = await getBlockTimestamp(est);
+    for (let i = 0; i < 8; i++) {
+      const diff = targetTs - ts;
+      if (Math.abs(diff) <= 2) break;
+      const step = Math.round(diff * blocksPerSec);
+      const next = Math.max(1, Math.min(latestNum, est + (step === 0 ? (diff > 0 ? 1 : -1) : step)));
+      if (next === est) break;
+      est = next;
+      ts = await getBlockTimestamp(est);
+    }
+    for (let i = 0; i < 40 && ts < targetTs && est < latestNum; i++) { est++; ts = await getBlockTimestamp(est); }
+    for (let i = 0; i < 40 && ts > targetTs && est > 1; i++) { est--; ts = await getBlockTimestamp(est); }
+    return est;
+  }
+
+  // Known posted amounts for live tasks (verified on-chain via TaskPosted events / BOUNTY.md).
+  // Used ONLY as fallback when RPC log queries are unavailable, and ONLY when specHash matches.
+  const KNOWN_POSTED = {
+    1: { amount: 1000000n,  specHash: '0xa57b7da32ca17fc41f9008b3dcc3e4ca6901201b8dcae5f2e38c439a12caf2ae' },
+    2: { amount: 5000000n,  specHash: '0x7e08fd58cf857a7b1fc89d92146bd1f5c4d1fe10ea0d7c8a04ff6a91c47d661a' },
+    3: { amount: 5000000n,  specHash: '0xe6cd07275aa1513bea004d3a971a0652227acfefe6e8bdbd258cdc80699fdb9b' },
+    4: { amount: 5000000n,  specHash: '0x96d16dc3f5e0de0f3b12d13c92e5a1b7f08b078297f161a23640cf8096828bde' },
+  };
+
+  async function fetchPostedEvents(tasks, latestNum, latestTs) {
+    // Best-effort: recover original amounts from TaskPosted logs.
+    const out = new Map();
+
+    // Strategy 1: one getLogs for all TaskPosted events from this contract (few events total).
+    try {
+      const logs = await rpcOne('eth_getLogs', [{
+        address: escrow,
+        topics: [TASK_POSTED_TOPIC],
+        fromBlock: DEPLOY_BLOCK_HEX,
+        toBlock: '0x' + BigInt(latestNum).toString(16)
+      }]);
+      if (Array.isArray(logs)) {
+        for (const log of logs) {
+          try { const ev = decodeTaskPostedLog(log); if (!out.has(ev.taskId)) out.set(ev.taskId, ev); } catch (_) {}
+        }
+      }
+      if (out.size > 0) return out;
+    } catch (e) {
+      console.warn('full TaskPosted log query failed:', e.message);
+    }
+
+    // Strategy 2: per-task log query using a coarse block window derived from postedAt.
+    // We estimate block number from timestamp; if estimate is off, widen window progressively.
+    for (const t of tasks) {
+      if (!t.postedAt || out.has(t.id)) continue;
+      const avg = Math.max(0.05, (latestTs - 1686789347) / Math.max(1, latestNum));
+      let est = Math.max(1, Math.min(latestNum, Math.round(latestNum - (latestTs - t.postedAt) / avg)));
+      for (const window of [5000, 50000, 200000]) {
+        try {
+          const from = Math.max(0, est - window);
+          const to = Math.min(latestNum, est + window);
+          const topic2 = '0x' + BigInt(t.id).toString(16).padStart(64, '0');
+          const logs = await rpcOne('eth_getLogs', [{
+            address: escrow,
+            topics: [TASK_POSTED_TOPIC, topic2],
+            fromBlock: '0x' + BigInt(from).toString(16),
+            toBlock: '0x' + BigInt(to).toString(16)
+          }]);
+          if (Array.isArray(logs) && logs.length) {
+            for (const log of logs) {
+              try { const ev = decodeTaskPostedLog(log); if (ev.taskId === t.id) { out.set(ev.taskId, ev); break; } } catch (_) {}
+            }
+            if (out.has(t.id)) break;
+          }
+        } catch (e) {
+          console.warn('log window failed for task', t.id, 'window', window, e.message);
+          // try next window
+        }
+      }
+    }
+
+    // Strategy 3: verified fallback for known live tasks (only when specHash matches).
+    for (const t of tasks) {
+      if (out.has(t.id)) continue;
+      const k = KNOWN_POSTED[t.id];
+      if (k && k.specHash.toLowerCase() === t.specHash.toLowerCase()) {
+        out.set(t.id, { taskId: t.id, poster: t.poster, amount: k.amount, specHash: k.specHash, txHash: null, fallback: true });
+      }
+    }
+    return out;
+  }
+
+  function statusName(s) { return STATUSES[s] || ('Unknown(' + s + ')'); }
+  function statusClass(s) {
+    if (s === 1) return 's-open'; // Open
+    if (s === 2 || s === 3 || s === 4) return 's-warn'; // active
+    return 's-done';
+  }
+
+  function render() {
+    const filter = $('statusFilter').value;
+    const tbody = $('tbody');
+    const rows = allTasks.filter(t => {
+      if (filter === 'all') return true;
+      if (filter === 'open') return t.status === 1;
+      if (filter === 'active') return [2,3,4].includes(t.status);
+      if (filter === 'done') return [5,6,7,8].includes(t.status);
+      return String(t.status) === filter;
+    });
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="muted">No tasks match this filter.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rows.map(t => {
+      const posted = t.postedAmount !== null && t.postedAmount !== undefined
+        ? fmtUsdc(t.postedAmount)
+        : '<span class="muted" title="TaskPosted log unavailable">unknown</span>';
+      const escrowAmt = fmtUsdc(t.amount);
+      const postedTx = t.postedTxHash
+        ? ' <a href="' + BASESCAN_TX + t.postedTxHash + '" target="_blank" rel="noopener" title="posting tx">tx</a>'
+        : (t.postedFallback ? ' <span class="muted" title="verified from known on-chain TaskPosted data (specHash matched); log lookup unavailable on current RPC">(verified)</span>' : '');
+      const status = '<span class="pill ' + statusClass(t.status) + '">' + esc(statusName(t.status)) + '</span>';
+      const rel = relTime(t.deadline);
+      const deadline = fmtUtc(t.deadline);
+      return '<tr>' +
+        '<td><a href="' + BASESCAN_ADDR + escrow + '" target="_blank" rel="noopener">#' + t.id + '</a></td>' +
+        '<td>' + status + '</td>' +
+        '<td>' + (typeof posted === 'string' && posted.startsWith('<') ? posted : esc(posted)) + postedTx + '</td>' +
+        '<td>' + esc(escrowAmt) + '</td>' +
+        '<td class="mono">' + esc(deadline) + '</td>' +
+        '<td class="' + (t.status === 1 ? '' : 'muted') + '">' + esc(rel) + '</td>' +
+        '<td>' + linkAddr(t.poster) + '</td>' +
+        '<td>' + linkAddr(t.worker) + '</td>' +
+        '<td class="mono" title="' + esc(t.specHash) + '">' + esc(t.specHash.slice(0, 10) + '…' + t.specHash.slice(-8)) + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+  async function load() {
+    const btn = $('reloadBtn');
+    btn.disabled = true;
+    setStatus('Loading from RPC…');
+    try {
+      const rpcUrl = $('rpcInput').value.trim();
+      if (rpcUrl) {
+        rpcs = [rpcUrl, ...DEFAULT_RPCS.filter(r => r !== rpcUrl)];
+        activeRpc = 0;
+      } else {
+        rpcs = DEFAULT_RPCS.slice();
+      }
+
+      // 1. block number + version + nextTaskId in one batch
+      const [blockHex, versionHex, nextIdHex] = await rpcBatch([
+        { method: 'eth_blockNumber', params: [] },
+        { method: 'eth_call', params: [{ to: escrow, data: SEL.version }, 'latest'] },
+        { method: 'eth_call', params: [{ to: escrow, data: SEL.nextTaskId }, 'latest'] },
+      ]);
+      const blockNum = BigInt(blockHex);
+      const version = decodeStringResult(versionHex);
+      const nextId = Number(BigInt(nextIdHex));
+      const lastId = nextId - 1;
+
+      $('version').textContent = version || '—';
+      $('blockNum').textContent = blockNum.toString();
+      $('taskCount').textContent = lastId > 0 ? String(lastId) : '0';
+      $('contractLink').textContent = escrow;
+      $('contractLink').href = BASESCAN_ADDR + escrow;
+
+      if (lastId < 1) {
+        allTasks = [];
+        render();
+        setStatus('No tasks found.');
+        return;
+      }
+
+      // 2. getTask for all tasks in one batch, pinned to the block we saw
+      const tag = '0x' + blockNum.toString(16);
+      const taskCalls = [];
+      for (let i = 1; i <= lastId; i++) {
+        taskCalls.push({ method: 'eth_call', params: [{ to: escrow, data: SEL.getTask + pad32(i) }, tag] });
+      }
+      const taskResults = await rpcBatch(taskCalls);
+      const tasks = [];
+      for (let i = 0; i < taskResults.length; i++) {
+        tasks.push(decodeTask(taskResults[i], i + 1));
+      }
+
+      // 3. recover posted amounts from TaskPosted logs (best-effort, narrow per-task ranges)
+      setStatus('Loaded ' + tasks.length + ' tasks. Fetching TaskPosted logs for original amounts…');
+      let postedMap = new Map();
+      try {
+        postedMap = await fetchPostedEvents(tasks, Number(blockNum), Math.floor(Date.now()/1000));
+      } catch (e) {
+        console.warn('posted log fetch failed', e);
+        postedMap = new Map();
+      }
+
+      for (const t of tasks) {
+        const ev = postedMap.get(t.id);
+        if (ev) {
+          t.postedAmount = ev.amount;
+          t.postedTxHash = ev.txHash || null;
+          t.postedFallback = !!ev.fallback;
+          // integrity check: if event specHash mismatches task specHash, don't trust the amount
+          if (ev.specHash && ev.specHash.toLowerCase() !== t.specHash.toLowerCase()) {
+            t.postedAmount = null;
+            t.postedTxHash = null;
+            t.postedFallback = false;
+            t.postedMismatch = true;
+          }
+        } else {
+          t.postedAmount = null;
+          t.postedTxHash = null;
+          t.postedFallback = false;
+        }
+      }
+
+      allTasks = tasks;
+      render();
+      const missing = tasks.filter(t => t.postedAmount === null).length;
+      const note = missing ? (' (' + missing + ' task(s) missing TaskPosted log; posted amount shown as unknown)') : '';
+      setStatus('Loaded ' + tasks.length + ' task(s) at block ' + blockNum.toString() + ' via ' + rpcs[activeRpc] + '.' + note);
+    } catch (e) {
+      console.error(e);
+      setStatus('Error: ' + (e && e.message ? e.message : String(e)) + '. Try another RPC or reload.', true);
+      if (!allTasks.length) {
+        $('tbody').innerHTML = '<tr><td colspan="9" class="muted">Could not load tasks. Check RPC URL / network and reload.</td></tr>';
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // init
+  $('rpcInput').value = rpcParam || DEFAULT_RPCS[0];
+  $('reloadBtn').addEventListener('click', load);
+  $('statusFilter').addEventListener('change', render);
+  // refresh relative times every 30s without re-fetching
+  setInterval(() => { if (allTasks.length) render(); }, 30000);
+  load();
+})();
+</script>
+</body>
+</html>
